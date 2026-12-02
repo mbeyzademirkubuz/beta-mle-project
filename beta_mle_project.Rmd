@@ -1,0 +1,330 @@
+---
+title: "Beta distribution and Maximum Likelihood Estimation"
+subtitle: "Statistical Theory, Project ID 202628"
+author: "Students: 91005A, 94721A"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", fig.width = 8, fig.height = 4.5)
+# Only base R and the 'stats' package are used: no extra libraries to install.
+```
+
+# The model
+
+Let $X \sim f(x \mid a, b)$ with
+
+$$
+f(x \mid a,b) = \frac{1}{B(a,b)}\, x^{a-1} (1-x)^{b-1}, \qquad 0 < x < 1,\quad a, b > 1,
+$$
+
+where $B(a,b) = \Gamma(a)\Gamma(b)/\Gamma(a+b)$. Both parameters are unknown.
+
+**Goal.**
+
+1. Generate a sample of size $n$ from a Beta distribution and compute the MLE of $(a,b)$ numerically.
+2. Repeat this $M \ge 10000$ times.
+3. Use the $M$ estimates to compute the **bias**, **variance** and **MSE** of the MLE.
+
+As an extension, we look at how these quantities change with $n$. We also compare the simulated
+variance with the **Cramér–Rao lower bound** (the inverse Fisher information), which the MLE
+reaches asymptotically.
+
+# The likelihood
+
+For an i.i.d. sample $x_1,\dots,x_n$ the log-likelihood is
+
+$$
+\ell(a,b) = (a-1)\sum_{i=1}^n \log x_i + (b-1)\sum_{i=1}^n \log(1-x_i) - n \log B(a,b).
+$$
+
+The data enter only through $T = \left(\sum \log x_i,\ \sum \log(1-x_i)\right)$, which is a
+**sufficient statistic** (the Beta family is a two-parameter exponential family).
+
+Setting the score to zero gives the likelihood equations
+
+$$
+\psi(a) - \psi(a+b) = \frac{1}{n}\sum_{i=1}^n \log x_i, \qquad
+\psi(b) - \psi(a+b) = \frac{1}{n}\sum_{i=1}^n \log(1-x_i),
+$$
+
+where $\psi$ is the digamma function. These equations have **no closed-form solution**, so the
+MLE must be found numerically.
+
+## Fisher information and the Cramér–Rao bound
+
+Differentiating once more, the Fisher information of a single observation is
+
+$$
+I(a,b) =
+\begin{pmatrix}
+\psi_1(a) - \psi_1(a+b) & -\psi_1(a+b) \\
+-\psi_1(a+b) & \psi_1(b) - \psi_1(a+b)
+\end{pmatrix},
+$$
+
+where $\psi_1$ is the trigamma function. For a sample of size $n$, the asymptotic covariance of the MLE is
+$I(a,b)^{-1}/n$. Its diagonal gives the Cramér–Rao lower bound for unbiased estimators of $a$ and $b$.
+
+# Implementation
+
+## Log-likelihood, score and starting values
+
+We work with the sufficient statistics, so each evaluation of the likelihood costs $O(1)$.
+The method-of-moments (MoM) estimator is used as the starting value of the optimiser:
+
+$$
+\tilde a = \bar x \left(\frac{\bar x (1-\bar x)}{s^2} - 1\right), \qquad
+\tilde b = (1-\bar x) \left(\frac{\bar x (1-\bar x)}{s^2} - 1\right).
+$$
+
+```{r functions}
+# Negative log-likelihood, written in terms of the sufficient statistics
+# s1 = mean(log x), s2 = mean(log(1 - x))
+negloglik <- function(theta, s1, s2, n) {
+  a <- theta[1]; b <- theta[2]
+  -n * ((a - 1) * s1 + (b - 1) * s2 - lbeta(a, b))
+}
+
+# Gradient of the negative log-likelihood (minus the score)
+neggrad <- function(theta, s1, s2, n) {
+  a <- theta[1]; b <- theta[2]
+  -n * c(s1 - (digamma(a) - digamma(a + b)),
+         s2 - (digamma(b) - digamma(a + b)))
+}
+
+# Method-of-moments estimator (starting values)
+beta_mom <- function(x) {
+  m <- mean(x); v <- var(x)
+  k <- m * (1 - m) / v - 1
+  c(a = m * k, b = (1 - m) * k)
+}
+
+# MLE of (a, b), computed numerically with the constraint a, b > 1.
+# To handle the constraint we optimise over eta = log(theta - 1), which is unconstrained:
+# theta = 1 + exp(eta) is always > 1. By the invariance property of the MLE,
+# maximising over eta and transforming back gives the MLE of theta.
+beta_mle <- function(x) {
+  n  <- length(x)
+  s1 <- mean(log(x)); s2 <- mean(log1p(-x))
+  start <- log(pmax(beta_mom(x), 1.01) - 1)   # MoM start, moved inside the parameter space
+  fit <- optim(start,
+               fn = function(eta) negloglik(1 + exp(eta), s1, s2, n),
+               gr = function(eta) neggrad(1 + exp(eta), s1, s2, n) * exp(eta),  # chain rule
+               method = "BFGS", control = list(reltol = 1e-12, maxit = 500))
+  theta <- 1 + exp(fit$par)
+  # Status: 0 = interior maximum found;
+  #         1 = maximum on the boundary a = 1 or b = 1 (the likelihood keeps increasing
+  #             towards values < 1, which are outside the parameter space);
+  #         2 = optimiser failure
+  at_boundary <- any(theta - 1 < 1e-3 & neggrad(theta, s1, s2, n) > 0)
+  status <- if (fit$convergence == 0 && !at_boundary) 0 else if (at_boundary) 1 else 2
+  c(a = unname(theta[1]), b = unname(theta[2]), status = status)
+}
+
+# Fisher information of one observation
+fisher_info <- function(a, b) {
+  t_ab <- trigamma(a + b)
+  matrix(c(trigamma(a) - t_ab, -t_ab,
+           -t_ab, trigamma(b) - t_ab), 2, 2)
+}
+```
+
+## A single sample
+
+We choose the true parameters $a = 2$, $b = 5$ (both $> 1$, so the density is unimodal and equals 0 at both ends).
+
+```{r single-sample}
+set.seed(202628)
+a_true <- 2; b_true <- 5
+n <- 100
+
+x <- rbeta(n, a_true, b_true)
+est <- beta_mle(x)
+est
+
+# Check: the score is (numerically) zero at the MLE
+neggrad(est[1:2], mean(log(x)), mean(log1p(-x)), n)
+```
+
+```{r single-sample-plots, fig.height = 4.5}
+par(mfrow = c(1, 2))
+
+# Histogram with true and fitted density
+hist(x, breaks = 20, freq = FALSE, col = "grey90", border = "white",
+     main = sprintf("Sample of size n = %d", n), xlab = "x")
+curve(dbeta(x, a_true, b_true), add = TRUE, lwd = 2, col = "black")
+curve(dbeta(x, est["a"], est["b"]), add = TRUE, lwd = 2, lty = 2, col = "firebrick")
+legend("topright", c("true", "fitted (MLE)"), lwd = 2, lty = c(1, 2),
+       col = c("black", "firebrick"), bty = "n")
+
+# Contour of the log-likelihood surface
+s1 <- mean(log(x)); s2 <- mean(log1p(-x))
+ag <- seq(1.01, 4, length.out = 120); bg <- seq(2, 10, length.out = 120)
+ll <- outer(ag, bg, Vectorize(function(a, b) -negloglik(c(a, b), s1, s2, n)))
+contour(ag, bg, ll - max(ll), levels = -c(0.5, 1, 2, 4, 8, 16, 32),
+        xlab = "a", ylab = "b", main = "Relative log-likelihood")
+points(est["a"], est["b"], pch = 19, col = "firebrick")
+points(a_true, b_true, pch = 4, lwd = 2)
+legend("topleft", c("MLE", "true value"), pch = c(19, 4),
+       col = c("firebrick", "black"), bty = "n")
+```
+
+The contours are elongated along a diagonal: the estimates of $a$ and $b$ are **strongly positively correlated**.
+
+# Monte Carlo study
+
+We repeat the experiment $M = 10000$ times for each sample size $n \in \{20, 50, 100, 500\}$.
+For an estimator $\hat\theta$ with replicates $\hat\theta^{(1)},\dots,\hat\theta^{(M)}$ we estimate
+
+$$
+\widehat{\text{Bias}} = \bar{\hat\theta} - \theta, \qquad
+\widehat{\text{Var}} = \frac{1}{M}\sum_{m=1}^M \left(\hat\theta^{(m)} - \bar{\hat\theta}\right)^2, \qquad
+\widehat{\text{MSE}} = \frac{1}{M}\sum_{m=1}^M \left(\hat\theta^{(m)} - \theta\right)^2,
+$$
+
+so that $\widehat{\text{MSE}} = \widehat{\text{Var}} + \widehat{\text{Bias}}^2$ holds exactly.
+
+```{r simulation}
+set.seed(202628)
+M <- 10000
+n_values <- c(20, 50, 100, 500)
+
+sims <- lapply(n_values, function(n) {
+  est <- t(replicate(M, beta_mle(rbeta(n, a_true, b_true))))
+  data.frame(n = n, a = est[, "a"], b = est[, "b"], status = est[, "status"])
+})
+names(sims) <- n_values
+
+# Number of replicates by optimisation status, for each n
+sapply(sims, function(d) table(factor(d$status, levels = 0:2,
+                                      labels = c("interior", "boundary", "failure"))))
+```
+
+For very small samples ($n = 20$), in a few replicates the likelihood is maximised **on the
+boundary** of the parameter space ($\hat a = 1$): the unconstrained maximum would be at $a < 1$,
+which the model excludes. These are valid (constrained) MLEs, so we keep them. Their number
+goes to zero as $n$ grows.
+
+## Bias, variance and MSE
+
+```{r summary-table}
+summarise_est <- function(est, true, n, param) {
+  bias <- mean(est) - true
+  vari <- mean((est - mean(est))^2)
+  mse  <- mean((est - true)^2)
+  data.frame(n = n, parameter = param, true = true,
+             mean = mean(est), bias = bias, variance = vari, MSE = mse,
+             `bias^2 / MSE` = bias^2 / mse, check.names = FALSE)
+}
+
+results <- do.call(rbind, lapply(sims, function(d) rbind(
+  summarise_est(d$a, a_true, d$n[1], "a"),
+  summarise_est(d$b, b_true, d$n[1], "b")
+)))
+rownames(results) <- NULL
+
+knitr::kable(results, digits = 4,
+             caption = sprintf("Monte Carlo results, M = %d, true (a, b) = (%g, %g)",
+                               M, a_true, b_true))
+```
+
+**Remarks.**
+
+* The MLE is **biased upward** for both parameters, and the bias is largest for small $n$
+  (the MLE is not unbiased in finite samples).
+* Bias, variance and MSE all **decrease as $n$ grows**, which illustrates the **consistency** of the MLE.
+* The share of the MSE due to the bias, $\text{bias}^2/\text{MSE}$, shrinks with $n$: for large
+  samples the MSE is driven almost entirely by the variance.
+
+## Comparison with the Cramér–Rao lower bound
+
+```{r crlb}
+crlb <- diag(solve(fisher_info(a_true, b_true)))   # per-observation bound
+
+crlb_table <- do.call(rbind, lapply(sims, function(d) {
+  n <- d$n[1]
+  data.frame(n = n,
+             `Var(a hat)` = var(d$a), `CRLB a` = crlb[1] / n,
+             `ratio a` = var(d$a) / (crlb[1] / n),
+             `Var(b hat)` = var(d$b), `CRLB b` = crlb[2] / n,
+             `ratio b` = var(d$b) / (crlb[2] / n),
+             check.names = FALSE)
+}))
+rownames(crlb_table) <- NULL
+knitr::kable(crlb_table, digits = 4,
+             caption = "Simulated variance of the MLE vs. Cramer-Rao lower bound I(a,b)^(-1)/n")
+```
+
+For small $n$ the variance of the MLE is above the bound. The ratio tends to 1 as $n$ grows:
+the MLE is **asymptotically efficient**.
+
+## Graphical summaries
+
+```{r plot-convergence, fig.height = 4}
+par(mfrow = c(1, 2))
+for (p in c("a", "b")) {
+  r <- results[results$parameter == p, ]
+  matplot(r$n, cbind(r$MSE, r$variance, r$bias^2), type = "b", log = "xy",
+          pch = 19, lty = 1, col = c("black", "steelblue", "firebrick"),
+          xlab = "n (log scale)", ylab = "log scale",
+          main = sprintf("Parameter %s", p))
+  lines(n_values, crlb[match(p, c("a", "b"))] / n_values, lty = 2)
+  legend("bottomleft", c("MSE", "variance", expression(bias^2), "CRLB"),
+         col = c("black", "steelblue", "firebrick", "black"),
+         lty = c(1, 1, 1, 2), pch = c(19, 19, 19, NA), bty = "n", cex = 0.8)
+}
+```
+
+On a log–log scale the MSE and the variance decrease with slope about $-1$ (rate $1/n$), while the
+squared bias decreases faster (about $1/n^2$).
+
+```{r plot-sampling-dist, fig.height = 6}
+par(mfrow = c(2, length(n_values)), mar = c(4, 3, 2.5, 1))
+for (p in c("a", "b")) {
+  true <- if (p == "a") a_true else b_true
+  sd_asym <- sqrt(crlb[match(p, c("a", "b"))] / n_values)
+  for (j in seq_along(n_values)) {
+    e <- sims[[j]][[p]]
+    hist(e, breaks = 60, freq = FALSE, col = "grey85", border = "white",
+         main = sprintf("%s hat, n = %d", p, n_values[j]), xlab = "", ylab = "")
+    curve(dnorm(x, true, sd_asym[j]), add = TRUE, lwd = 2, col = "firebrick")
+    abline(v = true, lty = 2)
+  }
+}
+```
+
+Red curve: the asymptotic normal distribution $N(\theta, I^{-1}/n)$. For $n = 20$ the sampling
+distribution is clearly **right-skewed** (which explains the positive bias). As $n$ grows it
+becomes close to the normal approximation (**asymptotic normality** of the MLE).
+
+```{r plot-joint, fig.width = 5, fig.height = 5}
+d <- sims[["100"]]
+plot(d$a, d$b, pch = 16, cex = 0.3, col = adjustcolor("steelblue", 0.3),
+     xlab = expression(hat(a)), ylab = expression(hat(b)),
+     main = "Joint distribution of the MLE, n = 100")
+points(a_true, b_true, pch = 4, lwd = 3, col = "firebrick")
+cor(d$a, d$b)
+```
+
+# Conclusions
+
+* The MLE of the Beta parameters has no closed form. We computed it numerically with `optim`
+  (BFGS on the reparametrisation $\eta = \log(\theta-1)$, which enforces $a,b>1$), using the analytic score and the MoM estimates as
+  starting values. There were no optimiser failures. For $n = 20$ a few estimates fall on the
+  boundary $a = 1$ of the parameter space.
+* In finite samples the MLE is **biased upward**, and the bias is not negligible for small $n$.
+* Bias, variance and MSE all go to 0 as $n \to \infty$ (**consistency**). The variance approaches the
+  **Cramér–Rao lower bound** (**asymptotic efficiency**), and the sampling distribution approaches
+  the normal distribution (**asymptotic normality**).
+* $\hat a$ and $\hat b$ are strongly positively correlated, as the shape of the likelihood contours shows.
+
+```{r session-info}
+sessionInfo()
+```

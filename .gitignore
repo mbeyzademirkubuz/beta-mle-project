@@ -1,0 +1,12 @@
+# R
+.Rhistory
+.RData
+.Rproj.user/
+
+# Rendered output and knitr cache (rebuilt from the .Rmd)
+*.html
+*_cache/
+*_files/
+
+# macOS
+.DS_Store
