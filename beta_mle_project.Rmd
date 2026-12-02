@@ -292,7 +292,13 @@ for (p in c("a", "b")) {
   sd_asym <- sqrt(crlb[match(p, c("a", "b"))] / n_values)
   for (j in seq_along(n_values)) {
     e <- sims[[j]][[p]]
+    # Zoom on the central 99.8% of the estimates (a few extreme values for small n
+    # would otherwise squeeze the plot), and make room for the top of the normal curve
+    xl <- quantile(e, c(0.001, 0.999))
+    h  <- hist(e, breaks = 60, plot = FALSE)
+    yl <- c(0, max(h$density, dnorm(0, 0, sd_asym[j])) * 1.05)
     hist(e, breaks = 60, freq = FALSE, col = "grey85", border = "white",
+         xlim = xl, ylim = yl,
          main = sprintf("%s hat, n = %d", p, n_values[j]), xlab = "", ylab = "")
     curve(dnorm(x, true, sd_asym[j]), add = TRUE, lwd = 2, col = "firebrick")
     abline(v = true, lty = 2)
